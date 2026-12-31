@@ -1,17 +1,39 @@
+import { precacheAndRoute, cleanupOutdatedCaches, createHandlerBoundToURL } from 'workbox-precaching';
+import { registerRoute, NavigationRoute } from 'workbox-routing';
+import { CacheFirst, NetworkFirst, StaleWhileRevalidate } from 'workbox-strategies';
+import { ExpirationPlugin } from 'workbox-expiration';
+import { CacheableResponsePlugin } from 'workbox-cacheable-response';
+
 // AL-Quran Service Worker — Robust Prayer Notifications v4
 // Strategy: Store schedule in SW, check on every activate/message/fetch,
 // use periodic sync where available, and fire missed notifications on wake.
 const CACHE_NAME = 'alquran-v4';
-const STATIC_ASSETS = ['/', '/index.html'];
 const SCHEDULE_KEY = 'prayer_schedule';
 
+// ── Precache & runtime caching ──────────────────────────────────────────────
+precacheAndRoute(self.__WB_MANIFEST);
+cleanupOutdatedCaches();
+registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html')));
+
+const route = (pattern, Strategy, cacheName, expiration, extra = {}) =>
+  registerRoute(pattern, new Strategy({
+    cacheName, ...extra,
+    plugins: [new ExpirationPlugin(expiration), new CacheableResponsePlugin({ statuses: [0, 200] })],
+  }));
+
+route(/^https:\/\/api\.alquran\.cloud\/.*/i, CacheFirst, 'quran-api-v2', { maxEntries: 700, maxAgeSeconds: 7776000 });
+route(/^https:\/\/cdn\.islamic\.network\/.*/i, CacheFirst, 'islamic-cdn-v2', { maxEntries: 150, maxAgeSeconds: 7776000 });
+route(/^https:\/\/api\.aladhan\.com\/.*/i, NetworkFirst, 'prayer-times-v2', { maxEntries: 90, maxAgeSeconds: 172800 }, { networkTimeoutSeconds: 6 });
+route(/^https:\/\/quran-endpoint\.vercel\.app\/.*/i, CacheFirst, 'quran-endpoint', { maxEntries: 200, maxAgeSeconds: 5184000 });
+route(/^https:\/\/ahegazy\.github\.io\/.*/i, CacheFirst, 'azkar-v2', { maxEntries: 20, maxAgeSeconds: 2592000 });
+route(/^https:\/\/cdn\.jsdelivr\.net\/gh\/fawazahmed0\/.*/i, CacheFirst, 'hadith-v2', { maxEntries: 50, maxAgeSeconds: 5184000 });
+route(/^https:\/\/fonts\.googleapis\.com\/.*/i, StaleWhileRevalidate, 'google-fonts-css', { maxEntries: 10 });
+route(/^https:\/\/fonts\.gstatic\.com\/.*/i, CacheFirst, 'google-fonts-woff', { maxEntries: 30, maxAgeSeconds: 31536000 });
+route(/^https:\/\/cdnjs\.cloudflare\.com\/.*/i, CacheFirst, 'cdn-assets', { maxEntries: 40, maxAgeSeconds: 2592000 });
+route(/^https:\/\/nominatim\.openstreetmap\.org\/.*/i, NetworkFirst, 'geocoding', { maxEntries: 20, maxAgeSeconds: 604800 }, { networkTimeoutSeconds: 5 });
+
 // ── Install & Activate ──────────────────────────────────────────────────────
-self.addEventListener('install', e => {
-  e.waitUntil(
-    caches.open(CACHE_NAME).then(c => c.addAll(STATIC_ASSETS)).catch(()=>{})
-  );
-  self.skipWaiting();
-});
+self.addEventListener('install', () => self.skipWaiting());
 
 self.addEventListener('activate', e => {
   e.waitUntil(
@@ -41,7 +63,13 @@ async function setSchedule(data) {
 }
 
 // ── Check and fire any missed or current prayers ────────────────────────────
+async function hasVisibleClient() {
+  const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  return list.some(c => c.visibilityState === 'visible');
+}
+
 async function checkAndFireMissedPrayers() {
+  if (await hasVisibleClient()) return;
   const sched = await getSchedule();
   if(!sched || !sched.prayers) return;
   const now = Date.now();
@@ -96,6 +124,7 @@ function scheduleTimers(prayers, adhanUrl, city) {
     const warn5 = p.timestamp - now - 5 * 60 * 1000;
     if(warn5 > 0 && warn5 < 86400000) {
       activeTimers.push(setTimeout(async () => {
+        if (await hasVisibleClient()) return;
         await self.registration.showNotification('⏰ ' + p.name + ' بعد 5 دقائق', {
           body: 'سيحين وقت صلاة ' + p.name + ' الساعة ' + p.time,
           icon: '/Images/faviconLogo.jpg',
@@ -110,6 +139,7 @@ function scheduleTimers(prayers, adhanUrl, city) {
     const onTime = p.timestamp - now;
     if(onTime > 0 && onTime < 86400000) {
       activeTimers.push(setTimeout(async () => {
+        if (await hasVisibleClient()) return;
         await self.registration.showNotification('🕌 حان وقت صلاة ' + p.name, {
           body: 'الآن ' + p.time + (city ? ' — ' + city : '') + ' — حي على الصلاة',
           icon: '/Images/faviconLogo.jpg',
@@ -132,37 +162,15 @@ function scheduleTimers(prayers, adhanUrl, city) {
 }
 
 // ── Message handler ─────────────────────────────────────────────────────────
-self.addEventListener('message', async e => {
-  if(e.data?.type === 'SCHEDULE_ADHAN') {
+self.addEventListener('message', e => {
+  if (e.data?.type === 'SCHEDULE_ADHAN') {
     const { prayers, adhanUrl, city } = e.data;
-    const sched = { prayers, adhanUrl, city, savedAt: Date.now() };
-    // Persist to cache so it survives SW restart
-    await setSchedule(sched);
-    // Schedule active timers
+    if (!Array.isArray(prayers)) return;
     scheduleTimers(prayers, adhanUrl, city);
+    // Persist so missed prayers can be checked after a SW restart
+    e.waitUntil(setSchedule({ prayers, adhanUrl, city, savedAt: Date.now() }));
   }
-  if(e.data?.type === 'CHECK_MISSED') {
-    await checkAndFireMissedPrayers();
-  }
-});
-
-// ── Fetch: network-first for API, cache-first for assets ────────────────────
-self.addEventListener('fetch', e => {
-  if(e.request.method !== 'GET') return;
-  if(e.request.url.includes('api.') || e.request.url.includes('alquran.cloud')) {
-    // Network-first for API calls
-    e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
-    return;
-  }
-  e.respondWith(
-    caches.match(e.request).then(cached => cached || fetch(e.request).then(resp => {
-      if(resp.ok && !e.request.url.includes('prayer_schedule')) {
-        const clone = resp.clone();
-        caches.open(CACHE_NAME).then(c => c.put(e.request, clone));
-      }
-      return resp;
-    }))
-  );
+  if (e.data?.type === 'CHECK_MISSED') e.waitUntil(checkAndFireMissedPrayers());
 });
 
 // ── Periodic Sync (fires every ~15min even when app closed on supported browsers)

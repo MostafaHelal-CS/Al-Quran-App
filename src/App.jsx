@@ -3199,6 +3199,8 @@ const ADHANS=[
   {id: 5, name: "أذان الشيخ علي أحمد مولا", sub: "صوت خاشع", url: "https://www.islamcan.com/audio/adhan/azan5.mp3"},
   {id: 6, name: "أذان قصير", sub: "للإشعارات والتنبيهات", url: "https://www.islamcan.com/audio/adhan/azan6.mp3"},
 ];
+// 5 = Egyptian General Authority of Survey (aladhan calculation method)
+const PRAYER_METHOD=5;
 const KAABA={lat: 21.4225, lng: 39.8262};
 const DAY_NAMES_AR=["أحد", "اثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة", "سبت"];
 const MONTH_NAMES_AR=["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
@@ -3224,6 +3226,10 @@ function AyahNum ({n}) {
     </span>
   );
 }
+
+// Disabled: the letter-only heuristic below colours verses incorrectly.
+// Re-enable only after switching to a verified tajweed-annotated text.
+const TAJWEED_ENABLED=false;
 
 // ─── Tajweed colour-coding ────────────────────────────────────────────────────
 // Applies standard printed-Quran colours to recognisable Tajweed patterns.
@@ -3801,7 +3807,8 @@ function MemorizationMode ({surah, onExit}) {
 
 function FocusMode ({label, ayahs, surahNum, fontSize, bg, onExit, bkKey}) {
   const [fs, setFs]=useState(fontSize||16);
-  const [tajweed, setTaj]=useState(() => LS.get("focus_tj", false));
+  const [tajState, setTaj]=useState(() => LS.get("focus_tj", false));
+  const tajweed=TAJWEED_ENABLED&&tajState;
   const [showBg, setBg]=useState(bg||false);
   const [activeIdx, setActive]=useState(null);
   const [autoBkToast, setToast]=useState(false);
@@ -3842,7 +3849,7 @@ function FocusMode ({label, ayahs, surahNum, fontSize, bg, onExit, bkKey}) {
     return () => clearInterval(iv);
   }, [label, surahNum, bkKey]);
 
-  useEffect(() => {LS.set("focus_tj", tajweed);}, [tajweed]);
+  useEffect(() => {LS.set("focus_tj", tajState);}, [tajState]);
   const pct=activeIdx!==null? Math.round(((activeIdx+1)/ayahs.length)*100):0;
 
   return (
@@ -3864,7 +3871,7 @@ function FocusMode ({label, ayahs, surahNum, fontSize, bg, onExit, bkKey}) {
         {/* Settings panel — drops down below topbar */}
         {focusSettingsOpen&&(
           <div style={{background: 'var(--item)', padding: '8px 14px', borderBottom: '1px solid var(--bdr)', flexShrink: 0, display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center'}}>
-            <button className={`focus-btn${tajweed? ' active':''}`} onClick={() => setTaj(v => !v)}>🎨 تجويد</button>
+            {TAJWEED_ENABLED&&<button className={`focus-btn${tajweed? ' active':''}`} onClick={() => setTaj(v => !v)}>🎨 تجويد</button>}
             <button className={`focus-btn${showBg? ' active':''}`} onClick={() => setBg(v => !v)}>🖼 خلفية</button>
             <button className={`focus-btn${focusPaged? ' active':''}`} onClick={() => {setFocusPaged(p => !p); setFocusPage(0);}}>📄 صفحة</button>
             <button className="focus-btn" onClick={() => setFs(s => Math.max(14, s-2))}>A−</button>
@@ -4635,7 +4642,8 @@ function QuranParts ({onReadMode=() => {}, gotoJuz=null, onGotoDone=() => {}}) {
   const [bk, setBk]=useState(() => LS.get("bk_juz", null));
   const [fs, setFs]=useState(() => LS.get("fs_juz", 16));
   const [bg, setBg]=useState(() => LS.get("qr_bg", false));
-  const [tajweed, setTajweed]=useState(() => LS.get("juz_taj", false));
+  const [tajState, setTajweed]=useState(() => LS.get("juz_taj", false));
+  const tajweed=TAJWEED_ENABLED&&tajState;
   const [viewMode, setViewMode]=useState("full"); // "full" | "paged"
   const [juzPg, setJuzPg]=useState(1); // page index within juz (1-based)
   const JUZ_PAGES=20; // ~20 pages per juz
@@ -4683,7 +4691,7 @@ function QuranParts ({onReadMode=() => {}, gotoJuz=null, onGotoDone=() => {}}) {
         current={juz} total={30}
         saved={saved||bk===juz} onSave={saveBk}
         bg={bg} onBg={() => {const v=!bg; setBg(v); LS.set("qr_bg", v);}}
-        tajweed={tajweed} onTajweed={() => {const v=!tajweed; setTajweed(v); LS.set("juz_taj", v);}}
+        tajweed={tajweed} onTajweed={TAJWEED_ENABLED? () => {const v=!tajweed; setTajweed(v); LS.set("juz_taj", v);}:undefined}
         viewMode={viewMode} onToggleView={() => {setViewMode(m => m==="full"? "paged":"full"); setJuzPg(1);}}
         fs={fs} onFsDown={() => setFs(s => Math.max(12, s-1))} onFsUp={() => setFs(s => Math.min(28, s+1))}
         shareBtn={<SharePageBtn surahName={`الجزء ${juz}`} />}
@@ -6343,7 +6351,7 @@ function PrayerTimes () {
           const ds=`${d.getDate()}-${d.getMonth()+1}-${d.getFullYear()}`;
           // Fetch prayer times + city in parallel
           const [timingRes, geoRes]=await Promise.all([
-            fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=4`),
+            fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=${PRAYER_METHOD}`),
             fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`)
           ]);
           const td=await timingRes.json();
@@ -6442,6 +6450,12 @@ function PrayerTimes () {
 }
 
 // ─── Qibla ────────────────────────────────────────────────────────────────────
+// Clockwise degrees from north, or null if the reading is only relative
+function compassHeading (e) {
+  if(e.webkitCompassHeading!=null) return e.webkitCompassHeading;
+  return e.absolute&&e.alpha!=null? (360-e.alpha)%360:null;
+}
+
 function Qibla () {
   const [angle, setAngle]=useState(null); const [compass, setCompass]=useState(0); const [err, setErr]=useState(null); const [loading, setLoading]=useState(false);
   useEffect(() => {
@@ -6451,12 +6465,18 @@ function Qibla () {
       () => {setErr("يرجى السماح بالوصول إلى الموقع"); setLoading(false);},
       {timeout: 7000, maximumAge: 600000, enableHighAccuracy: false}
     );
-    const h=e => {const heading=e.webkitCompassHeading??e.alpha; if(heading!=null) setCompass(heading);};
+    const h=e => {const heading=compassHeading(e); if(heading!=null) setCompass(heading);};
     if(typeof DeviceOrientationEvent!=="undefined"&&typeof DeviceOrientationEvent.requestPermission!=="function")
-      window.addEventListener("deviceorientation", h, true);
-    return () => window.removeEventListener("deviceorientation", h, true);
+      {
+      // Android: only the "absolute" event is referenced to north
+      window.addEventListener("ondeviceorientationabsolute" in window? "deviceorientationabsolute":"deviceorientation", h, true);
+    }
+    return () => {
+      window.removeEventListener("deviceorientationabsolute", h, true);
+      window.removeEventListener("deviceorientation", h, true);
+    };
   }, []);
-  const requestIOS=async () => {try {if((await DeviceOrientationEvent.requestPermission())==="granted") window.addEventListener("deviceorientation", e => {const h=e.webkitCompassHeading??e.alpha; if(h!=null) setCompass(h);}, true);} catch {} };
+  const requestIOS=async () => {try {if((await DeviceOrientationEvent.requestPermission())==="granted") window.addEventListener("deviceorientation", e => {const h=compassHeading(e); if(h!=null) setCompass(h);}, true);} catch {} };
   if(loading) return <div className="loading"><i className="fa-solid fa-spinner fa-spin" /> جاري تحديد موقعك...</div>;
   return (
     <div className="qibla-wrap">
@@ -6602,7 +6622,7 @@ function AdhanPlayer () {
         const gd=await gc.json();
         setCity(gd.address?.city||gd.address?.town||gd.address?.village||"");
         const d=new Date(); const ds=`${d.getDate()}-${d.getMonth()+1}-${d.getFullYear()}`;
-        const r=await fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=4`);
+        const r=await fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=${PRAYER_METHOD}`);
         const rd=await r.json(); setPrayerTimes(rd.data?.timings);
       } catch {}
     }, () => {});
@@ -6863,7 +6883,7 @@ function GlobalPrayerScheduler () {
         const {latitude: lat, longitude: lng}=pos.coords;
         const d=new Date();
         const ds=`${d.getDate()}-${d.getMonth()+1}-${d.getFullYear()}`;
-        const r=await fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=4`);
+        const r=await fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=${PRAYER_METHOD}`);
         const rd=await r.json();
         const times=rd.data?.timings;
         if(times) {timingsRef.current=times; scheduleAll(times);}
@@ -7282,9 +7302,9 @@ function RamadanSchedule () {
           const d=today;
           const ds=`${d.getDate()}-${d.getMonth()+1}-${d.getFullYear()}`;
           const [timingRes, geoRes, calRes]=await Promise.all([
-            fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=4`),
+            fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=${PRAYER_METHOD}`),
             fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`),
-            fetch(`https://api.aladhan.com/v1/calendar/${d.getFullYear()}/${d.getMonth()+1}?latitude=${lat}&longitude=${lng}&method=4`),
+            fetch(`https://api.aladhan.com/v1/calendar/${d.getFullYear()}/${d.getMonth()+1}?latitude=${lat}&longitude=${lng}&method=${PRAYER_METHOD}`),
           ]);
           const td=await timingRes.json(); setTimes(td.data?.timings);
           try {const gd=await geoRes.json(); setCity(gd.address?.city||gd.address?.town||gd.address?.village||"موقعك");} catch {}
@@ -9974,7 +9994,7 @@ function PrayerHijriWidget () {
         const {latitude: lat, longitude: lng}=pos.coords;
         const d=new Date();
         const ds=`${d.getDate()}-${d.getMonth()+1}-${d.getFullYear()}`;
-        const r=await fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=4`);
+        const r=await fetch(`https://api.aladhan.com/v1/timings/${ds}?latitude=${lat}&longitude=${lng}&method=${PRAYER_METHOD}`);
         const rd=await r.json();
         setTimes(rd.data?.timings);
         setHijri(rd.data?.date?.hijri);
@@ -10726,8 +10746,8 @@ export default function App () {
 
   /* ── load surah list once for Quick-Start sheet ── */
   useEffect(() => {
-    fetch("https://api.alquran.cloud/v1/quran/quran-simple")
-      .then(r => r.json()).then(d => setSurahList(d.data?.surahs||[])).catch(() => {});
+    fetch("https://api.alquran.cloud/v1/surah")
+      .then(r => r.json()).then(d => setSurahList(d.data||[])).catch(() => {});
   }, []);
 
   /* ── close mobile nav on tab change ── */
